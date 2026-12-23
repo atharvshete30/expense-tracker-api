@@ -1,3 +1,4 @@
+from datetime import date
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -20,18 +21,20 @@ class Expense(BaseModel):
     title: str
     amount: float
     category: str
+    expense_date: date | None = None
 
 @app.get("/")
 def home():
     return {"message": "Welcome to Expense Tracker API"}
 
-# 1. CREATE: Add a new expense
+# 1. CREATE: Add a new expense (uses today's date if none provided)
 @app.post("/expenses")
 def add_expense(expense: Expense, db: Session = Depends(get_db)):
     new_expense = models.ExpenseDB(
         title=expense.title,
         amount=expense.amount,
-        category=expense.category
+        category=expense.category,
+        expense_date=expense.expense_date or date.today()
     )
     db.add(new_expense)
     db.commit()
@@ -46,11 +49,23 @@ def get_expenses(category: str | None = None, db: Session = Depends(get_db)):
         query = query.filter(models.ExpenseDB.category == category)
     return {"expenses": query.all()}
 
-# 3. SUMMARY: Calculate total spending across all expenses
+# 3. UPGRADED SUMMARY: Grand total + spending per category (GROUP BY)
 @app.get("/expenses/summary")
 def get_summary(db: Session = Depends(get_db)):
     total = db.query(func.sum(models.ExpenseDB.amount)).scalar()
-    return {"total_expenses": total or 0}
+
+    category_rows = (
+        db.query(models.ExpenseDB.category, func.sum(models.ExpenseDB.amount))
+        .group_by(models.ExpenseDB.category)
+        .all()
+    )
+
+    by_category = {category: amount for category, amount in category_rows}
+
+    return {
+        "total_expenses": total or 0,
+        "by_category": by_category
+    }
 
 # 4. UPDATE: Edit an existing expense by ID
 @app.put("/expenses/{expense_id}")
@@ -62,6 +77,8 @@ def update_expense(expense_id: int, updated_data: Expense, db: Session = Depends
     expense.title = updated_data.title
     expense.amount = updated_data.amount
     expense.category = updated_data.category
+    if updated_data.expense_date:
+        expense.expense_date = updated_data.expense_date
     db.commit()
     db.refresh(expense)
     return {"message": "Expense updated", "expense": expense}
